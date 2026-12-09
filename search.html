@@ -562,7 +562,7 @@
 
     const SIZE = 8;
     const MAX_LIVES = 3;
-    const DOUBLE_TAP_MS = 200;
+    const DOUBLE_TAP_MS = 300;
 
     const REGION_IDS = ["R", "O", "Y", "L", "G", "C", "B", "V"];
     const COLOR_MAP = {
@@ -624,26 +624,41 @@
       return Math.abs(r1 - r2) <= 1 && Math.abs(c1 - c2) <= 1;
     }
 
-    function generateValidRadens() {
-      const posByRow = Array(SIZE).fill(-1);
-      const usedCol = Array(SIZE).fill(false);
+        function generateValidRadens() {
+      const MAX_RETRY = 50;
 
-      function backtrack(r) {
-        if (r === SIZE) return true;
-        const cols = shuffle([...Array(SIZE).keys()]);
-        for (const c of cols) {
-          if (usedCol[c]) continue;
-          if (r > 0 && Math.abs(posByRow[r - 1] - c) <= 1) continue;
-          posByRow[r] = c;
-          usedCol[c] = true;
-          if (backtrack(r + 1)) return true;
-          usedCol[c] = false;
-          posByRow[r] = -1;
+      function tryBuild() {
+        const posByRow = Array(SIZE).fill(-1);
+        const usedCol = Array(SIZE).fill(false);
+
+        function backtrack(r) {
+          if (r === SIZE) return true;
+          const cols = shuffle([...Array(SIZE).keys()]);
+          for (const c of cols) {
+            if (usedCol[c]) continue;
+            if (r > 0 && Math.abs(posByRow[r - 1] - c) <= 1) continue;
+            posByRow[r] = c;
+            usedCol[c] = true;
+            if (backtrack(r + 1)) return true;
+            usedCol[c] = false;
+            posByRow[r] = -1;
+          }
+          return false;
         }
-        return false;
+
+        // 失敗時は null を返し、-1 が残った配置を外へ漏らさない
+        if (!backtrack(0)) return null;
+        return posByRow;
       }
 
-      backtrack(0);
+      let posByRow = null;
+      for (let retry = 0; retry < MAX_RETRY && !posByRow; retry++) {
+        posByRow = tryBuild();
+      }
+      // 最終手段: 全制約（行・列・隣接禁止）を満たす固定配置
+      if (!posByRow) {
+        posByRow = [0, 2, 4, 6, 1, 3, 5, 7];
+      }
 
       const sol = Array.from({ length: SIZE }, () => Array(SIZE).fill(false));
       const targetCoords = [];
@@ -655,7 +670,7 @@
       return { sol, targetCoords };
     }
 
-    function generateClueRegions(targetCoords) {
+        function generateClueRegions(targetCoords) {
       const shuffledRegs = shuffle(REGION_IDS);
       const grid = Array.from({ length: SIZE }, () => Array(SIZE).fill(null));
 
@@ -722,14 +737,25 @@
         if (!moved) break;
       }
 
+      // 多パスで null を完全に埋める（割当済みセルからの伝播なので領域の連結性は保たれる）
+      let remaining = 0;
       for (let r = 0; r < SIZE; r++) {
         for (let c = 0; c < SIZE; c++) {
-          if (grid[r][c] === null) {
+          if (grid[r][c] === null) remaining++;
+        }
+      }
+      let fillGuard = 0;
+      while (remaining > 0 && fillGuard < SIZE * SIZE) {
+        fillGuard++;
+        for (let r = 0; r < SIZE; r++) {
+          for (let c = 0; c < SIZE; c++) {
+            if (grid[r][c] !== null) continue;
             for (const [dr, dc] of shuffle(dirs)) {
               const nr = r + dr;
               const nc = c + dc;
               if (nr >= 0 && nr < SIZE && nc >= 0 && nc < SIZE && grid[nr][nc] !== null) {
                 grid[r][c] = grid[nr][nc];
+                remaining--;
                 break;
               }
             }
@@ -738,6 +764,46 @@
       }
 
       return grid;
+    }
+
+    // 完全な分割か検証（null なし・8領域すべて存在・各領域が連結）
+    function isCompletePartition(regGrid) {
+      for (let r = 0; r < SIZE; r++) {
+        for (let c = 0; c < SIZE; c++) {
+          if (regGrid[r][c] === null) return false;
+        }
+      }
+      const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+      for (const reg of REGION_IDS) {
+        const cells = [];
+        for (let r = 0; r < SIZE; r++) {
+          for (let c = 0; c < SIZE; c++) {
+            if (regGrid[r][c] === reg) cells.push({ r, c });
+          }
+        }
+        if (cells.length === 0) return false;
+        const visited = new Set([`${cells[0].r},${cells[0].c}`]);
+        const stack = [cells[0]];
+        while (stack.length > 0) {
+          const { r, c } = stack.pop();
+          for (const [dr, dc] of dirs) {
+            const nr = r + dr;
+            const nc = c + dc;
+            const key = `${nr},${nc}`;
+            if (nr >= 0 && nr < SIZE && nc >= 0 && nc < SIZE && regGrid[nr][nc] === reg && !visited.has(key)) {
+              visited.add(key);
+              stack.push({ r: nr, c: nc });
+            }
+          }
+        }
+        if (visited.size !== cells.length) return false;
+      }
+      return true;
+    }
+
+    // 盤面が「完全な分割かつ一意解」かを検証
+    function isValidPuzzleBoard(regGrid) {
+      return isCompletePartition(regGrid) && countTotalSolutions(regGrid) === 1;
     }
 
     function hasGoodStarterClues(regGrid) {
@@ -813,7 +879,7 @@
       return count;
     }
 
-    function evaluateReasoningChain(regGrid) {
+        function evaluateReasoningChain(regGrid) {
       const b = Array.from({ length: SIZE }, () => Array(SIZE).fill(0));
       let solvedPeople = 0;
       let initialDirectLocks = 0;
@@ -888,6 +954,109 @@
           groups.push(cells);
         }
         return groups;
+      }
+
+      // 部分集合推論（k=2）: 2領域⊆2行/2列、2行/2列⊆2領域
+      function applySubsetRules() {
+        let subChanged = false;
+
+        // 領域ごとの空きセルを収集（らでん確定済みの領域は対象外）
+        const regOpen = {};
+        for (const reg of REGION_IDS) regOpen[reg] = { cells: [], hasPerson: false };
+        for (let r = 0; r < SIZE; r++) {
+          for (let c = 0; c < SIZE; c++) {
+            const reg = regGrid[r][c];
+            if (b[r][c] === 1) regOpen[reg].hasPerson = true;
+            else if (b[r][c] === 0) regOpen[reg].cells.push({ r, c });
+          }
+        }
+        const activeRegs = REGION_IDS.filter(
+          reg => !regOpen[reg].hasPerson && regOpen[reg].cells.length > 0
+        );
+
+        // 2領域の候補が2行（2列）に閉じる → その行（列）の他領域のセルを消す
+        for (let i = 0; i < activeRegs.length; i++) {
+          for (let j = i + 1; j < activeRegs.length; j++) {
+            const regA = activeRegs[i];
+            const regB = activeRegs[j];
+            const rows = new Set();
+            const cols = new Set();
+            for (const p of regOpen[regA].cells.concat(regOpen[regB].cells)) {
+              rows.add(p.r);
+              cols.add(p.c);
+            }
+            if (rows.size === 2) {
+              for (const rr of rows) {
+                for (let cc = 0; cc < SIZE; cc++) {
+                  const reg = regGrid[rr][cc];
+                  if (reg !== regA && reg !== regB && setX(rr, cc)) subChanged = true;
+                }
+              }
+            }
+            if (cols.size === 2) {
+              for (const cc of cols) {
+                for (let rr = 0; rr < SIZE; rr++) {
+                  const reg = regGrid[rr][cc];
+                  if (reg !== regA && reg !== regB && setX(rr, cc)) subChanged = true;
+                }
+              }
+            }
+          }
+        }
+
+        // 行・列ごとの空きセルが属する領域を収集
+        const rowOpen = [];
+        const colOpen = [];
+        for (let i = 0; i < SIZE; i++) {
+          rowOpen.push({ regs: new Set(), hasPerson: false });
+          colOpen.push({ regs: new Set(), hasPerson: false });
+        }
+        for (let r = 0; r < SIZE; r++) {
+          for (let c = 0; c < SIZE; c++) {
+            if (b[r][c] === 1) {
+              rowOpen[r].hasPerson = true;
+              colOpen[c].hasPerson = true;
+            } else if (b[r][c] === 0) {
+              rowOpen[r].regs.add(regGrid[r][c]);
+              colOpen[c].regs.add(regGrid[r][c]);
+            }
+          }
+        }
+
+        // 2行の候補が2領域に閉じる → その領域の他の行のセルを消す
+        for (let r1 = 0; r1 < SIZE; r1++) {
+          if (rowOpen[r1].hasPerson || rowOpen[r1].regs.size === 0) continue;
+          for (let r2 = r1 + 1; r2 < SIZE; r2++) {
+            if (rowOpen[r2].hasPerson || rowOpen[r2].regs.size === 0) continue;
+            const regs = new Set([...rowOpen[r1].regs, ...rowOpen[r2].regs]);
+            if (regs.size === 2) {
+              for (let rr = 0; rr < SIZE; rr++) {
+                if (rr === r1 || rr === r2) continue;
+                for (let cc = 0; cc < SIZE; cc++) {
+                  if (regs.has(regGrid[rr][cc]) && setX(rr, cc)) subChanged = true;
+                }
+              }
+            }
+          }
+        }
+        // 2列の候補が2領域に閉じる → その領域の他の列のセルを消す
+        for (let c1 = 0; c1 < SIZE; c1++) {
+          if (colOpen[c1].hasPerson || colOpen[c1].regs.size === 0) continue;
+          for (let c2 = c1 + 1; c2 < SIZE; c2++) {
+            if (colOpen[c2].hasPerson || colOpen[c2].regs.size === 0) continue;
+            const regs = new Set([...colOpen[c1].regs, ...colOpen[c2].regs]);
+            if (regs.size === 2) {
+              for (let rr = 0; rr < SIZE; rr++) {
+                for (let cc = 0; cc < SIZE; cc++) {
+                  if (cc === c1 || cc === c2) continue;
+                  if (regs.has(regGrid[rr][cc]) && setX(rr, cc)) subChanged = true;
+                }
+              }
+            }
+          }
+        }
+
+        return subChanged;
       }
 
       let changed = true;
@@ -986,6 +1155,9 @@
               for (let r = 0; r < SIZE; r++) {
                 for (let c = 0; c < SIZE; c++) {
                   if (b[r][c] !== 0) continue;
+                  // a, b 自身は絞り込み対象から除外する（isAdjacent は自分自身も隣接に含むため）
+                  if (r === a.r && c === a.c) continue;
+                  if (r === bCell.r && c === bCell.c) continue;
                   if (isAdjacent(a.r, a.c, r, c) && isAdjacent(bCell.r, bCell.c, r, c)) {
                     if (setX(r, c)) changed = true;
                   }
@@ -993,6 +1165,10 @@
               }
             }
           }
+        }
+
+        if (!changed) {
+          if (applySubsetRules()) changed = true;
         }
 
         isFirstPass = false;
@@ -1023,7 +1199,7 @@
       overlay.classList.remove("active");
     }
 
-    function generateNewPuzzle() {
+        function generateNewPuzzle() {
       clearPendingTap();
       lastTapTime = 0;
       lastTapCellKey = "";
@@ -1035,7 +1211,7 @@
         const { sol, targetCoords } = generateValidRadens();
         const regGrid = generateClueRegions(targetCoords);
 
-        if (countTotalSolutions(regGrid) !== 1) continue;
+        if (!isValidPuzzleBoard(regGrid)) continue;
         if (!fallbackUnique) {
           fallbackUnique = { sol, regGrid };
         }
@@ -1053,7 +1229,7 @@
         for (let attempt = 0; attempt < 400; attempt++) {
           const { sol, targetCoords } = generateValidRadens();
           const regGrid = generateClueRegions(targetCoords);
-          if (countTotalSolutions(regGrid) === 1) {
+          if (isValidPuzzleBoard(regGrid)) {
             const chain = evaluateReasoningChain(regGrid);
             if (chain.valid && chain.solvedPeople === SIZE) {
               bestCandidate = { sol, regGrid };
@@ -1063,10 +1239,15 @@
         }
       }
 
-      const chosen = bestCandidate || fallbackUnique || (() => {
+      let chosen = bestCandidate || fallbackUnique;
+      // 最終手段: 完全な分割かつ一意解の盤面が得られるまで生成し直す
+      while (!chosen) {
         const { sol, targetCoords } = generateValidRadens();
-        return { sol, regGrid: generateClueRegions(targetCoords) };
-      })();
+        const regGrid = generateClueRegions(targetCoords);
+        if (isValidPuzzleBoard(regGrid)) {
+          chosen = { sol, regGrid };
+        }
+      }
 
       solutionGrid = chosen.sol;
       regionGrid = chosen.regGrid;
